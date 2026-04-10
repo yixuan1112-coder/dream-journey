@@ -1,0 +1,56 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Be+Vietnam+Pro:wght@300;400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-headline: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif;
+
+  /* Design System Colors */
+  --color-primary: #005f9c;
+  --color-primary-dim: #005389;
+  --color-primary-container: #5eb0ff;
+  --color-on-primary: #ecf3ff;
+  
+  --color-secondary: #006b1b;
+  --color-secondary-dim: #005d16;
+  --color-secondary-container: #91f78e;
+  --color-on-secondary: #d1ffc8;
+
+  --color-tertiary: #755700;
+  --color-tertiary-dim: #664b00;
+  --color-tertiary-container: #fdc003;
+  --color-on-tertiary: #fff1db;
+
+  --color-surface: #f5f7f8;
+  --color-surface-container: #e5e9ea;
+  --color-surface-container-low: #eef1f2;
+  --color-surface-container-lowest: #ffffff;
+  --color-on-surface: #2c2f30;
+  --color-on-surface-variant: #595c5d;
+
+  --color-error: #b31b25;
+  --color-error-container: #fb5151;
+
+  --radius-lg: 2rem;
+  --radius-xl: 3rem;
+}
+
+@layer base {
+  body {
+    @apply bg-surface text-on-surface font-body antialiased;
+  }
+}
+
+.pattern-bg {
+  background-image: radial-gradient(circle at 2px 2px, var(--color-surface-container) 1px, transparent 0);
+  background-size: 32px 32px;
+}
+
+.blob-bg {
+  filter: blur(80px);
+  z-index: -1;
+}
+
+.achievement-glow {
+  box-shadow: 0 0 60px 10px rgba(253, 192, 3, 0.15);
+}

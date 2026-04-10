@@ -1,0 +1,126 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Stores user-specific settings, progress, and profile information.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "The unique ID of the user." },
+        "name": { "type": "string", "description": "The display name of the user." },
+        "email": { "type": "string", "description": "The email address of the user." },
+        "avatar": { "type": "string", "description": "The URL of the user's profile picture." },
+        "level": { "type": "integer", "description": "The current level of the explorer." },
+        "streak": { "type": "integer", "description": "The current daily habit streak." },
+        "journeys": { "type": "integer", "description": "Number of journeys completed." },
+        "habits": { "type": "integer", "description": "Number of habits tracked." },
+        "badges": { "type": "integer", "description": "Number of badges earned." },
+        "lastCheckIn": { "type": "string", "format": "date-time", "description": "The last time the user checked in." },
+        "visitors": { "type": "array", "items": { "$ref": "Visitor" }, "description": "List of recent profile visitors." },
+        "notifications": { "type": "array", "items": { "$ref": "Notification" }, "description": "List of user notifications." }
+      },
+      "required": ["uid", "name", "email"]
+    },
+    "Visitor": {
+      "title": "Visitor",
+      "description": "Information about a profile visitor.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "name": { "type": "string" },
+        "avatar": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      }
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "A user notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["gift", "completion", "visit", "follow", "message"] },
+        "fromName": { "type": "string" },
+        "fromUid": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "read": { "type": "boolean" },
+        "giftType": { "type": "string" },
+        "dreamTitle": { "type": "string" }
+      }
+    },
+    "Post": {
+      "title": "Moment Post",
+      "description": "A social post shared by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "userName": { "type": "string" },
+        "userAvatar": { "type": "string" },
+        "content": { "type": "string" },
+        "image": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "likes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "Dream": {
+      "title": "Dream Destination",
+      "description": "A destination or goal the user is working towards.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "The unique ID of the dream." },
+        "uid": { "type": "string", "description": "The ID of the user who owns this dream." },
+        "title": { "type": "string", "description": "The name of the dream destination." },
+        "progress": { "type": "integer", "description": "The percentage of completion (0-100)." },
+        "icon": { "type": "string", "description": "The name of the Lucide icon used for this dream." },
+        "color": { "type": "string", "description": "The Tailwind color class for the icon background." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When the dream was created." }
+      },
+      "required": ["uid", "title", "progress"]
+    },
+    "Friend": {
+      "title": "Friendship",
+      "description": "Represents a connection between two users.",
+      "type": "object",
+      "properties": {
+        "friendUid": { "type": "string", "description": "The UID of the friend." },
+        "addedAt": { "type": "string", "format": "date-time", "description": "When the friend was added." }
+      },
+      "required": ["friendUid", "addedAt"]
+    },
+    "Message": {
+      "title": "Chat Message",
+      "description": "A direct message between two users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderId": { "type": "string" },
+        "receiverId": { "type": "string" },
+        "content": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "read": { "type": "boolean" }
+      },
+      "required": ["senderId", "receiverId", "content", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": "User",
+      "description": "User profile documents."
+    },
+    "/users/{uid}/friends/{friendUid}": {
+      "schema": "Friend",
+      "description": "Subcollection for storing a user's friends."
+    },
+    "/dreams/{dreamId}": {
+      "schema": "Dream",
+      "description": "Dream destination documents."
+    },
+    "/posts/{postId}": {
+      "schema": "Post",
+      "description": "Social moment posts."
+    },
+    "/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Direct chat messages."
+    }
+  }
+}

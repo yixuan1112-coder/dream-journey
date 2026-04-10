@@ -1,0 +1,154 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Fields: uid, name, email, avatar, level, streak, journeys, habits, badges, lastCheckIn
+    //
+    // Collection: dreams
+    // Fields: id, uid, title, progress, icon, color, createdAt
+    //
+    // ===============================================================
+
+    // Collection: posts
+    // Fields: id, uid, userName, userAvatar, content, image, timestamp, likes
+    //
+    // Collection: messages
+    // Fields: id, senderId, receiverId, content, timestamp, read
+    //
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "yixuanxie439@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email']) &&
+             data.uid is string && data.uid.size() > 0 &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.email is string && data.email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDream(data) {
+      return data.keys().hasAll(['uid', 'title', 'progress']) &&
+             data.uid == request.auth.uid &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.progress is number && data.progress >= 0 && data.progress <= 100;
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll(['uid', 'userName', 'timestamp']) &&
+             data.uid == request.auth.uid &&
+             data.userName is string && data.userName.size() > 0 &&
+             data.timestamp is string;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderId', 'receiverId', 'content', 'timestamp']) &&
+             data.senderId == request.auth.uid &&
+             data.receiverId is string && data.receiverId.size() > 0 &&
+             data.content is string && data.content.size() > 0 && data.content.size() < 5000 &&
+             data.timestamp is string;
+    }
+
+    // userAvatar 可选：避免客户端漏传 undefined（SDK 不写该字段）导致 hasAll 失败
+    function isValidMomentComment(data) {
+      return data.keys().hasAll(['uid', 'userName', 'content', 'timestamp']) &&
+             data.uid == request.auth.uid &&
+             data.userName is string && data.userName.size() > 0 &&
+             data.content is string &&
+             data.content.size() > 0 && data.content.size() < 2000 &&
+             data.timestamp is string &&
+             (!data.keys().hasAny(['userAvatar']) || data.userAvatar is string);
+    }
+
+    // Rules
+    match /users/{userId} {
+      // Users can read their own profile and other users' public profiles
+      allow read: if isAuthenticated();
+      
+      // Only the owner can create their profile
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      
+      // Allow update if owner OR if only updating visitors/notifications (for social features)
+      allow update: if (isOwner(userId) && isValidUser(request.resource.data)) ||
+                    (isAuthenticated() && 
+                     request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors', 'notifications']));
+
+      // Friends subcollection
+      match /friends/{friendId} {
+        // 允许登录用户查看他人好友列表（用于好友主页展示）
+        allow read: if isAuthenticated();
+        allow write: if isOwner(userId);
+      }
+    }
+
+    match /dreams/{dreamId} {
+      // Users can read any dream if authenticated (social aspect)
+      allow read: if isAuthenticated();
+      
+      // Only the owner can create, update, or delete their dreams
+      allow create: if isAuthenticated() && isValidDream(request.resource.data);
+      allow update: if isDocOwner() && isValidDream(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /posts/{postId} {
+      // Users can read any post if authenticated
+      allow read: if isAuthenticated();
+      
+      // Only the owner can create or delete their posts
+      allow create: if isAuthenticated() && isValidPost(request.resource.data);
+      allow delete: if isDocOwner();
+      
+      // Anyone can update likes
+      allow update: if isAuthenticated() && 
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes']);
+
+      match /comments/{commentId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidMomentComment(request.resource.data);
+        allow delete: if isAuthenticated() && (
+          resource.data.uid == request.auth.uid ||
+          get(/databases/$(database)/documents/posts/$(postId)).data.uid == request.auth.uid
+        );
+        allow update: if false;
+      }
+    }
+
+    match /messages/{messageId} {
+      // Users can read messages if they are the sender or receiver
+      allow read: if isAuthenticated() && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      
+      // Users can create messages if they are the sender
+      allow create: if isAuthenticated() && isValidMessage(request.resource.data);
+      
+      // Users can update messages (e.g., mark as read) if they are the receiver
+      allow update: if isAuthenticated() && resource.data.receiverId == request.auth.uid && 
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+    }
+
+    match /test/connection {
+      allow read: if true;
+    }
+  }
+}
