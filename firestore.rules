@@ -52,7 +52,19 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'title', 'progress']) &&
              data.uid == request.auth.uid &&
              data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
-             data.progress is number && data.progress >= 0 && data.progress <= 100;
+             data.progress is number && data.progress >= 0 && data.progress <= 100 &&
+             (!data.keys().hasAny(['targetDays']) || (data.targetDays is number && data.targetDays >= 1)) &&
+             (!data.keys().hasAny(['dailyProgressIncrement']) || (data.dailyProgressIncrement is number && data.dailyProgressIncrement > 0 && data.dailyProgressIncrement <= 100)) &&
+             (!data.keys().hasAny(['dailyStepGoal']) || (data.dailyStepGoal is number && data.dailyStepGoal >= 1000 && data.dailyStepGoal <= 50000));
+    }
+
+    function isValidReflection(data, userId) {
+      return data.keys().hasAll(['dreamId', 'reflection', 'createdAt']) &&
+             request.auth.uid == userId &&
+             data.dreamId is string && data.dreamId.size() > 0 &&
+             data.reflection is string && data.reflection.size() <= 5000 &&
+             data.createdAt is string &&
+             (!data.keys().hasAny(['dreamTitle']) || data.dreamTitle is string);
     }
 
     function isValidPost(data) {
@@ -100,6 +112,12 @@ service cloud.firestore {
         allow read: if isAuthenticated();
         allow write: if isOwner(userId);
       }
+
+      match /reflections/{reflectionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidReflection(request.resource.data, userId);
+        allow update, delete: if isOwner(userId);
+      }
     }
 
     match /dreams/{dreamId} {
@@ -145,6 +163,17 @@ service cloud.firestore {
       // Users can update messages (e.g., mark as read) if they are the receiver
       allow update: if isAuthenticated() && resource.data.receiverId == request.auth.uid && 
                     request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+    }
+
+    // Used by Firebase "Trigger Email" extension.
+    // Client writes a mail task document and extension sends the actual email.
+    match /mail/{mailId} {
+      allow create: if isAuthenticated() &&
+                    request.resource.data.keys().hasAll(['to', 'message']) &&
+                    request.resource.data.to is list &&
+                    request.resource.data.to.size() > 0 &&
+                    request.resource.data.message is map;
+      allow read, update, delete: if false;
     }
 
     match /test/connection {

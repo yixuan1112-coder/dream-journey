@@ -91,7 +91,7 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
     path
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  return errInfo;
 }
 
 // --- Types ---
@@ -210,6 +210,8 @@ interface UserProfile {
   visitors?: Visitor[];
   notifications?: Notification[];
   settings?: PrivacySettings;
+  telegramChatId?: string;
+  showcasedDreamId?: string;
 }
 
 interface Visitor {
@@ -234,6 +236,7 @@ interface PrivacySettings {
   searchable: boolean;
   visibility: 'public' | 'friends' | 'private';
   showFriends: boolean;
+  emailMessageNotifications?: boolean;
 }
 
 interface Friend {
@@ -250,6 +253,17 @@ interface Message {
   read: boolean;
 }
 
+interface Reflection {
+  id: string;
+  dreamId: string;
+  dreamTitle?: string;
+  reflection: string;
+  createdAt: string;
+  timestamp?: string;
+  content?: string;
+  text?: string;
+}
+
 interface Dream {
   id: string;
   uid: string;
@@ -258,13 +272,64 @@ interface Dream {
   icon: string;
   color: string;
   createdAt: string;
-  difficulty: 'easy' | 'medium' | 'difficult';
+  difficulty?: 'easy' | 'medium' | 'difficult';
   habit: string;
+  targetDays?: number;
+  dailyProgressIncrement?: number;
+  dailyStepGoal?: number;
   lastCheckIn?: string;
   totalDistance?: number;
 }
 
 // --- Helpers ---
+const DEFAULT_TARGET_DAYS = 30;
+const DAILY_STEPS_BASELINE: Record<'easy' | 'medium' | 'difficult', number> = {
+  easy: 6000,
+  medium: 8000,
+  difficult: 10000,
+};
+const DEFAULT_DIFFICULTY: 'easy' | 'medium' | 'difficult' = 'medium';
+
+const normalizeTargetDays = (days?: number) => {
+  if (typeof days !== 'number' || !Number.isFinite(days)) return DEFAULT_TARGET_DAYS;
+  return Math.max(1, Math.round(days));
+};
+
+const normalizeDailyProgressIncrement = (value?: number, fallbackTargetDays?: number) => {
+  if (typeof value === 'number' && !Number.isNaN(value)) {
+    return Math.min(100, Math.max(0.5, Number(value.toFixed(1))));
+  }
+  const days = normalizeTargetDays(fallbackTargetDays);
+  return Math.min(100, Math.max(0.5, Number((100 / days).toFixed(1))));
+};
+
+const normalizeDailyStepGoal = (value?: number, targetDays?: number) => {
+  const fallback = getDailyStepTarget(targetDays);
+  if (!value || Number.isNaN(value)) return fallback;
+  return Math.min(50000, Math.max(1000, Math.round(value)));
+};
+
+const getDreamDailyStepTarget = (dream: Pick<Dream, 'targetDays' | 'dailyStepGoal' | 'difficulty'>) =>
+  normalizeDailyStepGoal(dream.dailyStepGoal, dream.targetDays);
+
+const getDailyStepTarget = (targetDays?: number, difficulty: 'easy' | 'medium' | 'difficult' = DEFAULT_DIFFICULTY) => {
+  const days = normalizeTargetDays(targetDays);
+  return Math.max(1500, Math.round(DAILY_STEPS_BASELINE[difficulty] * (DEFAULT_TARGET_DAYS / days)));
+};
+
+const getProgressIncrement = (dream: Pick<Dream, 'targetDays' | 'dailyProgressIncrement'>) => {
+  if (dream.dailyProgressIncrement && !Number.isNaN(dream.dailyProgressIncrement)) {
+    return normalizeDailyProgressIncrement(dream.dailyProgressIncrement);
+  }
+  return normalizeDailyProgressIncrement(undefined, dream.targetDays);
+};
+
+const getReflectionContent = (item: Reflection) =>
+  item.reflection || item.content || item.text || '';
+
+const getReflectionCreatedAt = (item: Reflection) =>
+  item.createdAt || item.timestamp || new Date(0).toISOString();
+
 const getDreamDistance = (dream: Dream) => {
   // Deterministic "random" total distance based on dream ID if not present
   const seed = dream.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
@@ -272,10 +337,19 @@ const getDreamDistance = (dream: Dream) => {
   return Math.round(total * (dream.progress / 100));
 };
 
-/** 对比时用好友的「与当前选中梦想同名」梦想，否则取 TA 进度最高的一条 */
-function pickFriendDreamForCompare(friendUid: string, friendsDreams: Dream[], activeDream: Dream | undefined): Dream | null {
+/** 对比时优先用好友档案里选择的展示梦想；否则匹配同名；再回退到进度最高 */
+function pickFriendDreamForCompare(
+  friendUid: string,
+  friendsDreams: Dream[],
+  activeDream: Dream | undefined,
+  friendShowcasedDreamId?: string
+): Dream | null {
   const list = friendsDreams.filter((d) => d.uid === friendUid);
   if (list.length === 0) return null;
+  if (friendShowcasedDreamId) {
+    const showcased = list.find((d) => d.id === friendShowcasedDreamId);
+    if (showcased) return showcased;
+  }
   if (activeDream?.title) {
     const same = list.find((d) => d.title === activeDream.title);
     if (same) return same;
@@ -377,10 +451,13 @@ const DreamsView = ({ profile, dreams, onAddDream, onCheckIn, onSelectDream }: {
                 <div className="flex justify-between items-center mb-1">
                   <h3 className="font-bold text-lg font-headline">{dream.title}</h3>
                   <span className="text-[10px] font-black uppercase tracking-widest text-on-surface-variant bg-surface-container px-2 py-0.5 rounded-full">
-                    {dream.difficulty}
+                    {normalizeTargetDays(dream.targetDays)}-day plan
                   </span>
                 </div>
                 <p className="text-xs text-on-surface-variant font-medium">Habit: {dream.habit}</p>
+                <p className="text-xs text-on-surface-variant">
+                  ~{normalizeTargetDays(dream.targetDays)} days · +{getProgressIncrement(dream)}%/check-in · {getDreamDailyStepTarget(dream).toLocaleString()} steps/day
+                </p>
                 <div className="mt-2 h-2 w-full bg-surface-container-high rounded-full overflow-hidden">
                   <div className="h-full bg-primary transition-all duration-1000" style={{ width: `${dream.progress}%` }} />
                 </div>
@@ -621,7 +698,7 @@ const FriendDetailView = ({ friend, dreams, friendFriends, allUsers, friendPosts
   onLikePost: (postId: string) => void,
   onAddComment: (postId: string, text: string) => void | Promise<void>,
 }) => {
-  const activeDream = dreams[0];
+  const activeDream = dreams.find((d) => d.id === friend.showcasedDreamId) || dreams[0];
   const [showGifts, setShowGifts] = useState(false);
   const [sentGift, setSentGift] = useState<string | null>(null);
   const [commentsOpenFor, setCommentsOpenFor] = useState<string | null>(null);
@@ -663,10 +740,13 @@ const FriendDetailView = ({ friend, dreams, friendFriends, allUsers, friendPosts
                 <div className="flex justify-between items-center">
                   <h4 className="font-bold">{activeDream.title}</h4>
                   <span className="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">
-                    {activeDream.difficulty}
+                    {normalizeTargetDays(activeDream.targetDays)}-day plan
                   </span>
                 </div>
                 <p className="text-xs text-on-surface-variant">Progress: {activeDream.progress}%</p>
+                <p className="text-xs text-on-surface-variant">
+                  ~{normalizeTargetDays(activeDream.targetDays)} days · +{getProgressIncrement(activeDream)}%/check-in · {getDreamDailyStepTarget(activeDream).toLocaleString()} steps/day
+                </p>
               </div>
             </div>
             <div className="h-3 w-full bg-surface-container-high rounded-full overflow-hidden">
@@ -706,12 +786,16 @@ const FriendDetailView = ({ friend, dreams, friendFriends, allUsers, friendPosts
         )}
         {!momentsBlocked && friendPosts.length > 0 && (
           <div className="space-y-6">
-            {friendPosts.map((post) => (
+            {friendPosts.map((post) => {
+              const latestAuthor = allUsers.find((u) => u.uid === post.uid);
+              const displayName = latestAuthor?.name || post.userName;
+              const displayAvatar = latestAuthor?.avatar || post.userAvatar;
+              return (
               <div key={post.id} className="bg-surface-container-lowest rounded-3xl shadow-sm border border-surface-container overflow-hidden">
                 <div className="p-4 flex items-center gap-3">
-                  <img src={post.userAvatar} alt={post.userName} className="w-10 h-10 rounded-full object-cover" referrerPolicy="no-referrer" />
+                  <img src={displayAvatar} alt={displayName} className="w-10 h-10 rounded-full object-cover" referrerPolicy="no-referrer" />
                   <div className="flex-grow min-w-0">
-                    <p className="font-bold text-sm">{post.userName}</p>
+                    <p className="font-bold text-sm">{displayName}</p>
                     <p className="text-[10px] text-on-surface-variant">{new Date(post.timestamp).toLocaleString()}</p>
                   </div>
                 </div>
@@ -790,7 +874,7 @@ const FriendDetailView = ({ friend, dreams, friendFriends, allUsers, friendPosts
                         const snippet = (post.content || '').trim() || '(含图片或附件的动态)';
                         const short = snippet.length > 240 ? `${snippet.slice(0, 240)}…` : snippet;
                         void shareOrCopyLink({
-                          title: `${post.userName} · Dream Journey Moment`,
+                          title: `${displayName} · Dream Journey Moment`,
                           text: `「${short}」`,
                           url: `${getShareBaseUrl()}#moment=${post.id}`,
                         });
@@ -802,11 +886,12 @@ const FriendDetailView = ({ friend, dreams, friendFriends, allUsers, friendPosts
                     </button>
                   </div>
                   {commentsOpenFor === post.id && (
-                    <MomentCommentsSection postId={post.id} profile={viewerProfile} onAddComment={onAddComment} />
+                    <MomentCommentsSection postId={post.id} profile={viewerProfile} allUsers={allUsers} onAddComment={onAddComment} />
                   )}
                 </div>
               </div>
-            ))}
+            );
+            })}
           </div>
         )}
       </section>
@@ -1075,7 +1160,7 @@ const ChatView = ({ friend, messages, onSendMessage, onBack }: {
   );
 };
 
-const ProfileView = ({ profile, dreams, onOpenSettings }: { profile: UserProfile | null, dreams: Dream[], onOpenSettings: (type: string) => void }) => (
+const ProfileView = ({ profile, dreams, reflections, onOpenSettings }: { profile: UserProfile | null, dreams: Dream[], reflections: Reflection[], onOpenSettings: (type: string) => void }) => (
   <main className="pt-24 pb-32 px-6 max-w-2xl mx-auto space-y-8">
     <ProfileHeader profile={profile} dreamsCount={dreams.length} onViewBadges={() => onOpenSettings('badges')} />
 
@@ -1152,6 +1237,53 @@ const ProfileView = ({ profile, dreams, onOpenSettings }: { profile: UserProfile
         </div>
       </button>
     </div>
+
+    <section className="bg-surface-container-lowest rounded-3xl p-6 shadow-sm border border-surface-container space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-lg font-bold text-primary">我的 Dream 历史</h3>
+        <span className="text-xs text-on-surface-variant">{dreams.length} total</span>
+      </div>
+      <div className="space-y-3 max-h-72 overflow-auto pr-1">
+        {dreams.length === 0 ? (
+          <p className="text-sm text-on-surface-variant">还没有 dream，先创建一个开始吧。</p>
+        ) : dreams
+          .slice()
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+          .map((dream) => (
+            <div key={dream.id} className="rounded-2xl bg-surface-container-low p-4 space-y-1">
+              <div className="flex items-center justify-between gap-4">
+                <p className="font-bold truncate">{dream.title}</p>
+                <span className="text-xs text-primary font-bold">{dream.progress}%</span>
+              </div>
+              <p className="text-xs text-on-surface-variant">
+                {dream.habit} · {normalizeTargetDays(dream.targetDays)} days · +{getProgressIncrement(dream)}%/day
+              </p>
+            </div>
+          ))}
+      </div>
+    </section>
+
+    <section className="bg-surface-container-lowest rounded-3xl p-6 shadow-sm border border-surface-container space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-lg font-bold text-primary">每日打卡说的话</h3>
+        <span className="text-xs text-on-surface-variant">{reflections.length} logs</span>
+      </div>
+      <div className="space-y-3 max-h-80 overflow-auto pr-1">
+        {reflections.length === 0 ? (
+          <p className="text-sm text-on-surface-variant">还没有打卡记录，完成一次 Check-in 后会显示在这里。</p>
+        ) : reflections.map((item) => (
+          <div key={item.id} className="rounded-2xl bg-surface-container-low p-4 space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-sm font-bold truncate">{item.dreamTitle || 'Dream check-in'}</p>
+              <span className="text-[11px] text-on-surface-variant whitespace-nowrap">
+                {new Date(item.createdAt).toLocaleDateString()}
+              </span>
+            </div>
+            <p className="text-sm text-on-surface whitespace-pre-wrap break-words">{getReflectionContent(item) || '（未填写）'}</p>
+          </div>
+        ))}
+      </div>
+    </section>
   </main>
 );
 
@@ -1168,6 +1300,8 @@ const SettingsDetailView = ({ type, profile, onBack, onUpdateProfile }: { type: 
   const [searchable, setSearchable] = useState(profile?.settings?.searchable ?? true);
   const [showFriends, setShowFriends] = useState(profile?.settings?.showFriends ?? true);
   const [visibility, setVisibility] = useState(profile?.settings?.visibility || 'public');
+  const [telegramChatId, setTelegramChatId] = useState(profile?.telegramChatId || '');
+  const [emailMessageNotifications, setEmailMessageNotifications] = useState(profile?.settings?.emailMessageNotifications ?? true);
 
   const virtualAvatars = [
     { id: 'explorer', label: 'Explorer', icon: '🏃' },
@@ -1187,6 +1321,14 @@ const SettingsDetailView = ({ type, profile, onBack, onUpdateProfile }: { type: 
           showFriends,
           visibility: visibility as any 
         } 
+      });
+    } else if (type === 'notifications') {
+      onUpdateProfile({
+        telegramChatId: telegramChatId.trim(),
+        settings: {
+          ...profile?.settings,
+          emailMessageNotifications,
+        }
       });
     }
     onBack();
@@ -1282,6 +1424,40 @@ const SettingsDetailView = ({ type, profile, onBack, onUpdateProfile }: { type: 
 
       {type === 'notifications' && (
         <div className="space-y-8">
+          <div className="bg-surface-container-lowest p-6 rounded-3xl border border-surface-container space-y-4">
+            <h3 className="text-sm font-black uppercase tracking-widest text-on-surface-variant">Email Alerts</h3>
+            <p className="text-xs text-on-surface-variant leading-relaxed">
+              Receive an email when someone sends you a private message.
+            </p>
+            <button
+              type="button"
+              onClick={() => setEmailMessageNotifications((v) => !v)}
+              className="w-full flex items-center justify-between p-3 rounded-2xl bg-surface-container-low"
+            >
+              <span className="text-sm font-bold">Message email notifications</span>
+              <span className={cn("px-3 py-1 rounded-full text-xs font-bold", emailMessageNotifications ? "bg-primary text-on-primary" : "bg-surface-container-highest text-on-surface-variant")}>
+                {emailMessageNotifications ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          </div>
+
+          <div className="bg-surface-container-lowest p-6 rounded-3xl border border-surface-container space-y-4">
+            <h3 className="text-sm font-black uppercase tracking-widest text-on-surface-variant">Telegram Bot Alerts</h3>
+            <p className="text-xs text-on-surface-variant leading-relaxed">
+              Bind your Telegram Chat ID to receive new chat message notifications outside the app.
+            </p>
+            <input
+              type="text"
+              value={telegramChatId}
+              onChange={(e) => setTelegramChatId(e.target.value)}
+              placeholder="e.g. 123456789 or -100xxxxxxxxxx"
+              className="w-full px-4 py-3 bg-surface-container-low rounded-xl border-none focus:ring-2 focus:ring-primary/20"
+            />
+            <p className="text-[11px] text-on-surface-variant">
+              Tip: message your bot first, then use a bot like @userinfobot to get your chat ID.
+            </p>
+          </div>
+
           <div className="bg-surface-container-lowest p-6 rounded-3xl border border-surface-container space-y-6">
             <div className="flex justify-between items-center">
               <h3 className="text-sm font-black uppercase tracking-widest text-on-surface-variant">Recent Visitors</h3>
@@ -1330,6 +1506,13 @@ const SettingsDetailView = ({ type, profile, onBack, onUpdateProfile }: { type: 
               )}
             </div>
           </div>
+
+          <button 
+            onClick={handleSave}
+            className="w-full py-4 bg-primary text-on-primary rounded-full font-bold shadow-xl hover:bg-primary-dim transition-all"
+          >
+            Save Notification Settings
+          </button>
         </div>
       )}
 
@@ -1809,10 +1992,19 @@ const LandingView = ({ onStart }: { onStart: () => void }) => {
   );
 };
 
-const CreateView = ({ onLaunch, onCancel }: { onLaunch: (title: string, habit: string, difficulty: 'easy' | 'medium' | 'difficult') => void, onCancel?: () => void }) => {
+const CreateView = ({ onLaunch, onCancel }: { onLaunch: (title: string, habit: string, targetDays: number, dailyProgressIncrement: number, dailyStepGoal: number) => void, onCancel?: () => void }) => {
   const [title, setTitle] = useState('');
   const [habit, setHabit] = useState('');
-  const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'difficult'>('medium');
+  const [targetDays, setTargetDays] = useState<number>(DEFAULT_TARGET_DAYS);
+  const [dailyProgressIncrement, setDailyProgressIncrement] = useState<number>(normalizeDailyProgressIncrement(undefined, DEFAULT_TARGET_DAYS));
+  const [dailyStepGoal, setDailyStepGoal] = useState<number>(getDailyStepTarget(DEFAULT_TARGET_DAYS));
+  const estimatedDailySteps = normalizeDailyStepGoal(dailyStepGoal, targetDays);
+
+  useEffect(() => {
+    const normalizedDays = normalizeTargetDays(targetDays);
+    setDailyProgressIncrement(normalizeDailyProgressIncrement(undefined, normalizedDays));
+    setDailyStepGoal(getDailyStepTarget(normalizedDays));
+  }, [targetDays]);
 
   return (
     <main className="min-h-screen flex flex-col items-center justify-start pt-12 pb-24 px-6 md:px-12 max-w-4xl mx-auto">
@@ -1899,27 +2091,46 @@ const CreateView = ({ onLaunch, onCancel }: { onLaunch: (title: string, habit: s
               <Mountain className="text-tertiary w-8 h-8" />
             </div>
             <div className="flex-grow">
-              <h3 className="text-xl font-bold text-on-surface mb-2 font-headline">Set your difficulty (Distance per day)</h3>
-              <p className="text-on-surface-variant text-sm mb-6 leading-relaxed">Choose the incline of your path. Slower journeys allow for more scenery.</p>
-              <div className="flex items-center justify-between gap-4 p-2 bg-surface-container-low rounded-full">
-                {[
-                  { id: 'easy', label: 'Easy' },
-                  { id: 'medium', label: 'Medium' },
-                  { id: 'difficult', label: 'Difficult' }
-                ].map((opt) => (
-                  <button 
-                    key={opt.id}
-                    onClick={() => setDifficulty(opt.id as any)}
-                    className={cn(
-                      "flex-1 py-3 px-4 rounded-full text-sm font-bold transition-all",
-                      difficulty === opt.id 
-                        ? "bg-white shadow-md text-primary ring-1 ring-primary-container/20" 
-                        : "text-on-surface-variant hover:text-primary"
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <h3 className="text-xl font-bold text-on-surface mb-2 font-headline">Set your pace by completion days</h3>
+              <p className="text-on-surface-variant text-sm mb-6 leading-relaxed">The fewer days you set, the faster daily progress increases.</p>
+              <div className="mt-6 space-y-3">
+                <label className="block text-sm font-bold text-on-surface-variant uppercase tracking-wide">
+                  Target Days
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={targetDays}
+                  onChange={(e) => setTargetDays(normalizeTargetDays(Number(e.target.value)))}
+                  className="w-full px-5 py-3 bg-surface-container-low border-none rounded-lg text-base focus:ring-2 focus:ring-tertiary-container transition-all"
+                />
+                <label className="block text-sm font-bold text-on-surface-variant uppercase tracking-wide pt-2">
+                  Daily Progress per Check-in (%)
+                </label>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={100}
+                  step={0.5}
+                  value={dailyProgressIncrement}
+                  onChange={(e) => setDailyProgressIncrement(normalizeDailyProgressIncrement(Number(e.target.value), targetDays))}
+                  className="w-full px-5 py-3 bg-surface-container-low border-none rounded-lg text-base focus:ring-2 focus:ring-tertiary-container transition-all"
+                />
+                <label className="block text-sm font-bold text-on-surface-variant uppercase tracking-wide pt-2">
+                  Daily Step Goal
+                </label>
+                <input
+                  type="number"
+                  min={1000}
+                  max={50000}
+                  step={100}
+                  value={dailyStepGoal}
+                  onChange={(e) => setDailyStepGoal(normalizeDailyStepGoal(Number(e.target.value), targetDays))}
+                  className="w-full px-5 py-3 bg-surface-container-low border-none rounded-lg text-base focus:ring-2 focus:ring-tertiary-container transition-all"
+                />
+                <p className="text-sm text-on-surface-variant">
+                  Daily check-in progress: <span className="font-bold text-primary">+{dailyProgressIncrement}%</span> · Step goal: <span className="font-bold text-primary">{estimatedDailySteps.toLocaleString()}</span>/day
+                </p>
               </div>
             </div>
           </div>
@@ -1927,9 +2138,15 @@ const CreateView = ({ onLaunch, onCancel }: { onLaunch: (title: string, habit: s
       </section>
 
       <footer className="w-full mt-16 text-center space-y-8">
-        <button 
-          onClick={() => onLaunch(title, habit, difficulty)}
-          disabled={!title || !habit}
+        <button
+          onClick={() => onLaunch(
+            title,
+            habit,
+            normalizeTargetDays(targetDays),
+            normalizeDailyProgressIncrement(dailyProgressIncrement, targetDays),
+            normalizeDailyStepGoal(dailyStepGoal, targetDays)
+          )}
+          disabled={!title || !habit || targetDays < 1 || dailyProgressIncrement <= 0}
           className="relative z-10 px-12 py-5 bg-primary text-on-primary font-bold text-xl rounded-full shadow-xl hover:scale-105 active:scale-95 transition-all flex items-center gap-3 mx-auto disabled:opacity-50 disabled:scale-100"
         >
           Launch My Journey
@@ -1943,14 +2160,20 @@ const CreateView = ({ onLaunch, onCancel }: { onLaunch: (title: string, habit: s
   );
 };
 
-const MomentCommentsSection = ({ postId, profile, onAddComment }: { 
-  postId: string, 
-  profile: UserProfile | null, 
-  onAddComment: (postId: string, text: string) => void | Promise<void> 
+const MomentCommentsSection = ({ postId, profile, allUsers, onAddComment }: {
+  postId: string,
+  profile: UserProfile | null,
+  allUsers: UserProfile[],
+  onAddComment: (postId: string, text: string) => void | Promise<void>
 }) => {
   const [comments, setComments] = useState<PostComment[]>([]);
   const [text, setText] = useState('');
   const [isPosting, setIsPosting] = useState(false);
+  const userById = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    allUsers.forEach((u) => map.set(u.uid, u));
+    return map;
+  }, [allUsers]);
 
   useEffect(() => {
     const q = query(collection(db, 'posts', postId, 'comments'), orderBy('timestamp', 'asc'));
@@ -1980,15 +2203,19 @@ const MomentCommentsSection = ({ postId, profile, onAddComment }: {
         {comments.length === 0 ? (
           <p className="text-xs text-on-surface-variant">No comments yet.</p>
         ) : (
-          comments.map((c) => (
+          comments.map((c) => {
+            const latestAuthor = userById.get(c.uid);
+            const displayName = latestAuthor?.name || c.userName;
+            return (
             <div key={c.id} className="text-xs bg-surface-container-low/80 rounded-xl p-2">
               <div className="flex items-center gap-2">
-                <span className="font-bold text-primary">{c.userName}</span>
+                <span className="font-bold text-primary">{displayName}</span>
                 <span className="text-[10px] text-on-surface-variant">{new Date(c.timestamp).toLocaleString()}</span>
               </div>
               <p className="mt-1 leading-relaxed">{c.content}</p>
             </div>
-          ))
+          );
+          })
         )}
       </div>
       <div className="flex gap-2 items-center">
@@ -2020,9 +2247,10 @@ const MomentCommentsSection = ({ postId, profile, onAddComment }: {
   );
 };
 
-const FeedView = ({ profile, posts, onAddPost, onLikePost, onDeletePost, onAddComment }: { 
+const FeedView = ({ profile, posts, allUsers, onAddPost, onLikePost, onDeletePost, onAddComment }: {
   profile: UserProfile | null, 
-  posts: Post[], 
+  posts: Post[],
+  allUsers: UserProfile[],
   onAddPost: (content: string, image?: string, file?: { name: string, url: string }, audio?: string) => void, 
   onLikePost: (postId: string) => void,
   onDeletePost: (postId: string) => void,
@@ -2035,6 +2263,11 @@ const FeedView = ({ profile, posts, onAddPost, onLikePost, onDeletePost, onAddCo
   const [audio, setAudio] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [commentsOpenFor, setCommentsOpenFor] = useState<string | null>(null);
+  const userById = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    allUsers.forEach((u) => map.set(u.uid, u));
+    return map;
+  }, [allUsers]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, type: 'image' | 'file' | 'audio') => {
     const selectedFile = e.target.files?.[0];
@@ -2200,12 +2433,16 @@ const FeedView = ({ profile, posts, onAddPost, onLikePost, onDeletePost, onAddCo
             <p className="text-on-surface-variant font-medium">No moments yet. Share your journey!</p>
           </div>
         ) : (
-          posts.map((post) => (
+          posts.map((post) => {
+          const latestAuthor = userById.get(post.uid);
+          const displayName = latestAuthor?.name || post.userName;
+          const displayAvatar = latestAuthor?.avatar || post.userAvatar;
+          return (
           <div key={post.id} className="bg-surface-container-lowest rounded-3xl shadow-sm border border-surface-container overflow-hidden">
             <div className="p-4 flex items-center gap-3">
-              <img src={post.userAvatar} alt={post.userName} className="w-10 h-10 rounded-full object-cover" referrerPolicy="no-referrer" />
+              <img src={displayAvatar} alt={displayName} className="w-10 h-10 rounded-full object-cover" referrerPolicy="no-referrer" />
               <div className="flex-grow min-w-0">
-                <p className="font-bold text-sm">{post.userName}</p>
+                <p className="font-bold text-sm">{displayName}</p>
                 <p className="text-[10px] text-on-surface-variant">{new Date(post.timestamp).toLocaleString()}</p>
               </div>
               {profile && post.uid === profile.uid && (
@@ -2292,7 +2529,7 @@ const FeedView = ({ profile, posts, onAddPost, onLikePost, onDeletePost, onAddCo
                     const snippet = (post.content || '').trim() || '(含图片或附件的动态)';
                     const short = snippet.length > 240 ? `${snippet.slice(0, 240)}…` : snippet;
                     void shareOrCopyLink({
-                      title: `${post.userName} · Dream Journey Moment`,
+                      title: `${displayName} · Dream Journey Moment`,
                       text: `「${short}」`,
                       url: `${getShareBaseUrl()}#moment=${post.id}`,
                     });
@@ -2304,11 +2541,12 @@ const FeedView = ({ profile, posts, onAddPost, onLikePost, onDeletePost, onAddCo
                 </button>
               </div>
               {commentsOpenFor === post.id && (
-                <MomentCommentsSection postId={post.id} profile={profile} onAddComment={onAddComment} />
+                <MomentCommentsSection postId={post.id} profile={profile} allUsers={allUsers} onAddComment={onAddComment} />
               )}
             </div>
           </div>
-          ))
+          );
+          })
         )}
       </div>
     </main>
@@ -2390,8 +2628,11 @@ const BadgesDetailView = ({ profile, onBack }: { profile: UserProfile | null, on
   );
 };
 
-const DashboardView = ({ profile, dreams, friendUids, friendsDreams, allUsers, onCheckIn, activeDreamId, onSelectActiveDream, onAddDream }: { profile: UserProfile | null, dreams: Dream[], friendUids: string[], friendsDreams: Dream[], allUsers: UserProfile[], onCheckIn: (dreamId: string, reflection: string) => void, activeDreamId: string | null, onSelectActiveDream: (dreamId: string) => void, onAddDream: () => void }) => {
-  const activeDream = dreams.find(d => d.id === activeDreamId) || dreams[0];
+const DashboardView = ({ profile, dreams, reflections, friendUids, friendsDreams, allUsers, onCheckIn, activeDreamId, onSelectActiveDream, onAddDream }: { profile: UserProfile | null, dreams: Dream[], reflections: Reflection[], friendUids: string[], friendsDreams: Dream[], allUsers: UserProfile[], onCheckIn: (dreamId: string, reflection: string) => void, activeDreamId: string | null, onSelectActiveDream: (dreamId: string) => void, onAddDream: () => void }) => {
+  const activeDream =
+    dreams.find((d) => d.id === activeDreamId) ||
+    dreams.find((d) => d.id === profile?.showcasedDreamId) ||
+    dreams[0];
   const [habitSelected, setHabitSelected] = useState(false);
   const [reflection, setReflection] = useState('');
   const [isCheckingIn, setIsCheckingIn] = useState(false);
@@ -2401,8 +2642,8 @@ const DashboardView = ({ profile, dreams, friendUids, friendsDreams, allUsers, o
 
   const friendCompareRows = useMemo(() => {
     return friendUids.slice(0, 30).map((uid) => {
-      const dream = pickFriendDreamForCompare(uid, friendsDreams, activeDream);
       const u = allUsers.find((x) => x.uid === uid);
+      const dream = pickFriendDreamForCompare(uid, friendsDreams, activeDream, u?.showcasedDreamId);
       return {
         uid,
         name: u?.name ?? '好友',
@@ -2471,6 +2712,30 @@ const DashboardView = ({ profile, dreams, friendUids, friendsDreams, allUsers, o
             Add dream
           </button>
         </div>
+
+        {dreams.length > 0 && (
+          <section className="rounded-xl border border-surface-container bg-surface-container-lowest/80 p-4 shadow-sm space-y-2">
+            <label htmlFor="compare-dream-select" className="text-xs font-black uppercase tracking-widest text-primary">
+              选择用于和好友对比的 Dream
+            </label>
+            <select
+              id="compare-dream-select"
+              value={activeDream?.id || ''}
+              onChange={(e) => onSelectActiveDream(e.target.value)}
+              className="w-full rounded-xl bg-surface-container-low border border-surface-container px-3 py-2 text-sm font-medium outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              {dreams.map((dream) => (
+                <option key={dream.id} value={dream.id}>
+                  {dream.title} ({dream.progress}%)
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-on-surface-variant">
+              切换后会立刻更新与好友的进度对比，并保存为你主页默认展示的 dream。
+            </p>
+          </section>
+        )}
+
         {profile?.notifications && profile.notifications.some(n => !n.read) && (
           <div className="flex items-center gap-3 p-4 bg-tertiary-container rounded-lg shadow-lg animate-pulse">
             <Gift className="w-6 h-6 text-on-tertiary-container fill-current" />
@@ -2674,6 +2939,30 @@ const DashboardView = ({ profile, dreams, friendUids, friendsDreams, allUsers, o
           )}
         </section>
 
+        <section className="space-y-3 rounded-xl border border-surface-container bg-surface-container-lowest/80 p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-black uppercase tracking-widest text-primary">最近打卡说的话</h3>
+            <span className="text-[10px] text-on-surface-variant">{reflections.length} 条</span>
+          </div>
+          {reflections.length === 0 ? (
+            <p className="text-sm text-on-surface-variant">今天打卡后，你说的话会显示在这里。</p>
+          ) : (
+            <div className="space-y-2 max-h-56 overflow-auto pr-1">
+              {reflections.map((item) => (
+                <div key={item.id} className="rounded-xl bg-surface-container-low p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold truncate">{item.dreamTitle || 'Dream check-in'}</p>
+                    <span className="text-[10px] text-on-surface-variant whitespace-nowrap">
+                      {new Date(item.createdAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <p className="text-sm text-on-surface break-words whitespace-pre-wrap">{getReflectionContent(item) || '（未填写）'}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             onClick={() => {
@@ -2728,12 +3017,9 @@ const DashboardView = ({ profile, dreams, friendUids, friendsDreams, allUsers, o
 const SuccessView = ({ profile, dreams, onBack }: { profile: UserProfile | null, dreams: Dream[], onBack: () => void }) => {
   const activeDream = dreams[0];
   const progress = activeDream?.progress || 0;
-  const increments = {
-    easy: 5,
-    medium: 3,
-    difficult: 1
-  };
-  const increment = increments[activeDream?.difficulty || 'medium'];
+  const walkedSteps = activeDream
+    ? getDreamDailyStepTarget(activeDream)
+    : getDailyStepTarget(DEFAULT_TARGET_DAYS);
 
   return (
     <main className="relative min-h-screen overflow-hidden flex flex-col items-center justify-center terrain-mesh px-6">
@@ -2750,7 +3036,7 @@ const SuccessView = ({ profile, dreams, onBack }: { profile: UserProfile | null,
           </div>
           <h1 className="font-headline text-4xl md:text-6xl font-extrabold tracking-tight text-on-surface leading-[1.1]">
             Great work!<br/>
-            <span className="text-primary">You walked {increment} more steps toward {activeDream?.title || 'your dream'}!</span>
+            <span className="text-primary">You walked {walkedSteps.toLocaleString()} steps toward {activeDream?.title || 'your dream'}!</span>
           </h1>
         </header>
 
@@ -2794,6 +3080,7 @@ const SuccessView = ({ profile, dreams, onBack }: { profile: UserProfile | null,
 
 export default function App() {
   const [view, setView] = useState<View>('landing');
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [user, setUser] = useState<any>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [dreams, setDreams] = useState<Dream[]>([]);
@@ -2812,6 +3099,7 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [unreadMessageCount, setUnreadMessageCount] = useState(0);
   const [allUserMessages, setAllUserMessages] = useState<Message[]>([]);
+  const [reflections, setReflections] = useState<Reflection[]>([]);
   const sentMessagesRef = React.useRef<Message[]>([]);
   const receivedMessagesRef = React.useRef<Message[]>([]);
   const chatThreadDir1Ref = React.useRef<Message[]>([]);
@@ -2819,6 +3107,20 @@ export default function App() {
   const [chatReturnView, setChatReturnView] = useState<View>('chats');
 
   const activeDream = dreams.find(d => d.id === activeDreamId) || dreams[0];
+
+  const persistShowcasedDream = async (dreamId: string) => {
+    if (!user) return;
+    try {
+      await updateDoc(doc(db, 'users', user.uid), { showcasedDreamId: dreamId });
+    } catch (e) {
+      handleFirestoreError(e, OperationType.UPDATE, 'users/showcasedDreamId');
+    }
+  };
+
+  const handleSelectShowcasedDream = (dreamId: string) => {
+    setActiveDreamId(dreamId);
+    void persistShowcasedDream(dreamId);
+  };
 
   const chatParticipantIds = useMemo(() => {
     if (!user) return [];
@@ -2846,6 +3148,28 @@ export default function App() {
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
     return { posts: list, blocked: null };
   }, [selectedFriend, user, friends, posts]);
+
+  useEffect(() => {
+    const onWindowError = (event: ErrorEvent) => {
+      setRuntimeError(event.message || 'Unknown script error');
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const message =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === 'string'
+            ? reason
+            : JSON.stringify(reason);
+      setRuntimeError(`Unhandled promise rejection: ${message}`);
+    };
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, []);
 
   useEffect(() => {
     if (!user) {
@@ -2878,6 +3202,7 @@ export default function App() {
       if (!u) {
         setProfile(null);
         setDreams([]);
+        setReflections([]);
         setFriends([]);
         setView('landing');
         setLoading(false);
@@ -2939,7 +3264,9 @@ export default function App() {
       console.log("Dreams snapshot received, count:", d.length);
       setDreams(d);
       
-      if (d.length > 0 && !activeDreamId) {
+      if (d.length === 0) {
+        setActiveDreamId(null);
+      } else if (!activeDreamId || !d.some((dream) => dream.id === activeDreamId)) {
         setActiveDreamId(d[0].id);
       }
 
@@ -2960,6 +3287,25 @@ export default function App() {
       setLoading(false);
       handleFirestoreError(e, OperationType.GET, 'dreams');
     });
+
+    const reflectionsQuery = query(collection(db, 'users', user.uid, 'reflections'));
+    const unsubReflections = onSnapshot(
+      reflectionsQuery,
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Reflection));
+        rows.sort(
+          (a, b) =>
+            new Date(getReflectionCreatedAt(b)).getTime() -
+            new Date(getReflectionCreatedAt(a)).getTime()
+        );
+        setReflections(rows);
+      },
+      (e) => {
+        // Do not crash the whole app when reflections read is denied/misconfigured.
+        console.error('Reflections listener error:', e);
+        setReflections([]);
+      }
+    );
 
     // Fetch All Users (for Friends)
     const usersQuery = collection(db, 'users');
@@ -2987,11 +3333,26 @@ export default function App() {
     return () => {
       unsubProfile();
       unsubDreams();
+      unsubReflections();
       unsubUsers();
       unsubFriends();
       unsubPosts();
     };
   }, [user]);
+
+  useEffect(() => {
+    if (dreams.length === 0) {
+      if (activeDreamId !== null) setActiveDreamId(null);
+      return;
+    }
+    const preferredId = profile?.showcasedDreamId;
+    if (preferredId && dreams.some((dream) => dream.id === preferredId)) {
+      if (activeDreamId !== preferredId) setActiveDreamId(preferredId);
+      return;
+    }
+    if (activeDreamId && dreams.some((dream) => dream.id === activeDreamId)) return;
+    setActiveDreamId(dreams[0].id);
+  }, [dreams, profile?.showcasedDreamId, activeDreamId]);
 
   // Fetch Friend's Dreams when selected
   useEffect(() => {
@@ -3016,23 +3377,41 @@ export default function App() {
     };
   }, [selectedFriend]);
 
-  const handleLaunch = async (title: string, habit: string, difficulty: 'easy' | 'medium' | 'difficult') => {
+  const handleLaunch = async (title: string, habit: string, targetDays: number, dailyProgressIncrement: number, dailyStepGoal: number) => {
     if (!user) return;
+    const createdAt = new Date().toISOString();
     try {
-      await addDoc(collection(db, 'dreams'), {
+      const dreamRef = await addDoc(collection(db, 'dreams'), {
         uid: user.uid,
         title,
         habit,
         progress: 0,
         icon: 'MapIcon',
         color: 'bg-primary/10 text-primary',
-        createdAt: new Date().toISOString(),
-        difficulty,
+        createdAt,
+        targetDays: normalizeTargetDays(targetDays),
+        dailyProgressIncrement: normalizeDailyProgressIncrement(dailyProgressIncrement, targetDays),
+        dailyStepGoal: normalizeDailyStepGoal(dailyStepGoal, targetDays),
         totalDistance: 100 + Math.floor(Math.random() * 400) // 100 to 500 km
       });
+
+      await addDoc(collection(db, 'posts'), {
+        uid: user.uid,
+        userName: profile?.name || user.displayName || 'Explorer',
+        userAvatar: profile?.avatar || user.photoURL || `https://picsum.photos/seed/${user.uid}/64/64`,
+        content: `启动了「${habit}」habit，向「${title}」出发！`,
+        image: null,
+        file: null,
+        audio: null,
+        timestamp: createdAt,
+        likes: []
+      });
+
+      setActiveDreamId(dreamRef.id);
+      void persistShowcasedDream(dreamRef.id);
       setView('dashboard');
     } catch (e) {
-      handleFirestoreError(e, OperationType.CREATE, 'dreams');
+      handleFirestoreError(e, OperationType.CREATE, 'dreams/posts');
     }
   };
 
@@ -3196,7 +3575,8 @@ export default function App() {
       throw e;
     }
 
-    // 通知对方：失败不影响消息已成功写入
+    // Message saved; create in-app notification and email notification task.
+    const senderName = profile?.name || 'Explorer';
     try {
       const friendRef = doc(db, 'users', selectedChatFriendId);
       const friendSnap = await getDoc(friendRef);
@@ -3205,16 +3585,38 @@ export default function App() {
         const notification: Notification = {
           id: Math.random().toString(36).substr(2, 9),
           type: 'message',
-          fromName: profile?.name || 'Explorer',
+          fromName: senderName,
           fromUid: user.uid,
           timestamp: new Date().toISOString(),
           read: false,
         };
         const updatedNotifications = [notification, ...(friendData.notifications || [])].slice(0, 50);
         await updateDoc(friendRef, { notifications: updatedNotifications });
+
+        const recipientEmail = typeof friendData.email === 'string' ? friendData.email.trim() : '';
+        const emailNotificationsEnabled = friendData.settings?.emailMessageNotifications !== false;
+        if (recipientEmail && emailNotificationsEnabled) {
+          const safePreview = content.trim().slice(0, 120);
+          const subject = `${senderName} sent you a new message on Dream Journey`;
+          const appLink = getShareBaseUrl();
+          await addDoc(collection(db, 'mail'), {
+            to: [recipientEmail],
+            message: {
+              subject,
+              text:
+                `${senderName} sent you a new message:\n\n` +
+                `${safePreview || '(empty message)'}\n\n` +
+                `Open Dream Journey to reply: ${appLink}`,
+              html:
+                `<p><strong>${senderName}</strong> sent you a new message:</p>` +
+                `<blockquote style="margin:12px 0;padding:8px 12px;border-left:3px solid #6366f1;background:#f8fafc;">${safePreview || '(empty message)'}</blockquote>` +
+                `<p><a href="${appLink}" target="_blank" rel="noopener noreferrer">Open Dream Journey to reply</a></p>`,
+            },
+          });
+        }
       }
     } catch (err) {
-      console.warn('Message saved but notification update failed:', err);
+      console.warn('Message saved but out-of-app notification update failed:', err);
     }
   };
 
@@ -3306,12 +3708,7 @@ export default function App() {
     const dream = dreams.find(d => d.id === dreamId);
     if (!dream) return;
     
-    const increments = {
-      easy: 5,
-      medium: 3,
-      difficult: 1
-    };
-    const increment = increments[dream.difficulty || 'medium'];
+    const increment = getProgressIncrement(dream);
     const newProgress = Math.min(100, dream.progress + increment);
     const isCompleted = newProgress === 100 && dream.progress < 100;
     
@@ -3354,7 +3751,8 @@ export default function App() {
 
       await addDoc(collection(db, 'users', user.uid, 'reflections'), {
         dreamId,
-        reflection,
+        dreamTitle: dream.title,
+        reflection: reflection.trim(),
         createdAt: new Date().toISOString()
       });
       
@@ -3504,6 +3902,24 @@ export default function App() {
     );
   }
 
+  if (runtimeError) {
+    return (
+      <main className="min-h-screen bg-surface px-6 py-16 flex items-center justify-center">
+        <div className="max-w-xl w-full rounded-3xl border border-error/30 bg-error/5 p-6 space-y-3">
+          <h1 className="text-xl font-extrabold text-error">应用运行异常（已阻止白屏）</h1>
+          <p className="text-sm text-on-surface-variant break-words">{runtimeError}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 rounded-full bg-primary text-on-primary font-bold text-sm"
+          >
+            重新加载页面
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-surface font-body selection:bg-primary-container selection:text-on-primary-container">
       <AnimatePresence mode="wait">
@@ -3525,12 +3941,13 @@ export default function App() {
               <DashboardView
                 profile={profile}
                 dreams={dreams}
+                reflections={reflections}
                 friendUids={friends}
                 friendsDreams={friendsDreams}
                 allUsers={allUsers}
                 onCheckIn={handleCheckIn}
                 activeDreamId={activeDreamId}
-                onSelectActiveDream={setActiveDreamId}
+                onSelectActiveDream={handleSelectShowcasedDream}
                 onAddDream={() => setView('create')}
               />
             )}
@@ -3538,7 +3955,8 @@ export default function App() {
             {view === 'feed' && (
               <FeedView 
                 profile={profile} 
-                posts={posts} 
+                posts={posts}
+                allUsers={allUsers}
                 onAddPost={handleAddPost} 
                 onLikePost={handleLikePost}
                 onDeletePost={handleDeletePost}
@@ -3547,7 +3965,7 @@ export default function App() {
             )}
             {view === 'badges' && <BadgesDetailView profile={profile} onBack={() => setView('profile')} />}
             {view === 'dreams' && <DreamsView profile={profile} dreams={dreams} onAddDream={() => setView('create')} onCheckIn={handleCheckIn} onSelectDream={(d) => {
-              setActiveDreamId(d.id);
+              handleSelectShowcasedDream(d.id);
               setView('dashboard');
             }} />}
             {view === 'chats' && user && (
@@ -3643,6 +4061,7 @@ export default function App() {
               <ProfileView 
                 profile={profile} 
                 dreams={dreams}
+                reflections={reflections}
                 onOpenSettings={(type) => {
                   if (type === 'badges') {
                     setView('badges');
@@ -3677,6 +4096,6 @@ export default function App() {
             unreadMessageCount={unreadMessageCount}
           />
         )}
-      </div>
+    </div>
   );
 }
